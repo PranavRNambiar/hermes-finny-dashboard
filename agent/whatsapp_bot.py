@@ -13,6 +13,7 @@ Env: WHATSAPP_ACCESS_TOKEN, WHATSAPP_PHONE_NUMBER_ID, WHATSAPP_TO (your number, 
 See WHATSAPP.md at the repo root for setup.
 """
 
+import log_redact  # noqa: F401  (keeps Telegram bot tokens out of the logs)
 import hashlib
 import hmac
 import json

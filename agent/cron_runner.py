@@ -1,4 +1,5 @@
 """Runs scheduled jobs: daily digest (08:00 SGT, Tue–Sun) and weekly review (Mon 08:00 SGT)."""
+import log_redact  # noqa: F401  (keeps Telegram bot tokens out of the logs)
 import logging
 import subprocess
 import sys
