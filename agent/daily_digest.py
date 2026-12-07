@@ -1,6 +1,6 @@
 """
 Finny daily digest — runs at 00:00 SGT via Hermes cron.
-Builds a Telegram/WhatsApp message for the previous day's spend using Hermes 3 via OpenRouter.
+Builds a Telegram/WhatsApp message for the previous day's spend using Claude (see llm.py).
 """
 
 import logging
