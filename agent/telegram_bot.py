@@ -6,7 +6,9 @@ Commands:
   /mtd     — month-to-date totals with category breakdown
   /last N  — last N transactions (default 10)
 
-Anything else — answered conversationally using Llama via Groq
+Anything else — answered conversationally (Claude, see llm.py).
+
+The routing lives in dispatch(), which whatsapp_bot.py reuses so WhatsApp behaves the same.
 """
 
 import calendar
@@ -109,10 +111,20 @@ to a transaction notification ("split with Raj and Priya") — that gets recorde
 — but for "who owes me what", settling up, and cashflow, point them to Manny."""
 
 
+WA_PREFIX = "wa:"  # chat ids starting with this are WhatsApp numbers (see whatsapp_bot.py)
+
+
 def send(chat_id: str | int, text: str) -> None:
+    """Reply on whichever app the message came from."""
     from bot_settings import enabled
     if not enabled("bot"):
         return  # Finny bot switched off on the web: stay quiet
+    if str(chat_id).startswith(WA_PREFIX):
+        try:
+            notify.send_whatsapp(str(chat_id)[len(WA_PREFIX):], text)
+        except Exception as exc:
+            log.error("WhatsApp reply failed: %s", exc)
+        return
     token = os.environ["TELEGRAM_BOT_TOKEN"]
     url = f"https://api.telegram.org/bot{token}/sendMessage"
     httpx.post(url, json={"chat_id": chat_id, "text": text}, timeout=15)
@@ -922,6 +934,77 @@ def poll_updates(offset: int, token: str) -> tuple[list[dict], int]:
     return updates, new_offset
 
 
+def dispatch(chat_id: str, text: str, replied_txn: dict | None = None,
+             reply_context: str | None = None) -> None:
+    """Route one incoming message from the owner. Shared by Telegram (main below) and
+    WhatsApp (whatsapp_bot.py). `replied_txn` is the transaction whose notification the
+    message replied to, if any; `reply_context` is the text of the replied-to message."""
+    try:
+        # Reply to a transaction notification — check for split, then tag
+        if replied_txn and not text.startswith("/"):
+            if handle_split_reply(chat_id, text, replied_txn):
+                return
+            # Short reply directly on a transaction notification → tag that merchant
+            if (replied_txn and replied_txn.get("merchant")
+                    and "?" not in text
+                    and len(text.split()) <= 4
+                    and not text.startswith("/")):
+                handle_tag_reply(chat_id, text, replied_txn["merchant"], replied_txn.get("card", ""))
+                return
+
+        if text.startswith("/today"):
+            handle_today(chat_id)
+        elif text.startswith("/mtd"):
+            handle_mtd(chat_id)
+        elif text.startswith("/last"):
+            parts = text.split()
+            n = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 10
+            handle_last(chat_id, n)
+        elif text.startswith("/digest"):
+            handle_digest(chat_id)
+        elif text.startswith("/weekly"):
+            import subprocess as _sp
+            send(chat_id, "Building weekly review...")
+            _sp.Popen([sys.executable, "weekly_review.py"], cwd="/app")
+        elif text.startswith("/dashboard"):
+            handle_dashboard(chat_id)
+        elif text.startswith("/scan"):
+            handle_scan(chat_id)
+        elif text.startswith("/runway"):
+            handle_runway(chat_id)
+        elif text.startswith("/waste"):
+            handle_waste(chat_id)
+        elif text.startswith("/budget"):
+            handle_budget_list(chat_id)
+        elif not text.startswith("/") and _is_split_intent(text):
+            if not handle_free_text_split(chat_id, text):
+                handle_chat(chat_id, text, reply_context=reply_context)
+        elif not text.startswith("/") and _is_tag_intent(text):
+            result = _parse_tag_intent(text)
+            if result:
+                merchant, tag = result
+                save_merchant_tag(merchant, tag)
+                send(chat_id, f"✅ {merchant} → #{tag}\nAll past transactions updated.")
+            else:
+                handle_chat(chat_id, text, reply_context=reply_context)
+        elif not text.startswith("/") and _is_budget_intent(text):
+            if not handle_set_budget(chat_id, text):
+                handle_chat(chat_id, text, reply_context=reply_context)
+        elif not text.startswith("/") and "?" not in text and len(text.split()) <= 4:
+            # Short non-question — could be a tag response
+            pending = get_pending_tag()
+            if pending:
+                merchant, card = pending
+                handle_tag_reply(chat_id, text, merchant, card)
+            else:
+                handle_chat(chat_id, text, reply_context=reply_context)
+        else:
+            handle_chat(chat_id, text, reply_context=reply_context)
+    except Exception as exc:
+        log.error("Error handling %r: %s", text, exc)
+        send(chat_id, "⚠️ Something went wrong. Try again in a moment.")
+
+
 def main() -> None:
     token = os.environ["TELEGRAM_BOT_TOKEN"]
     allowed_chat = os.environ["TELEGRAM_CHAT_ID"]
@@ -956,72 +1039,13 @@ def main() -> None:
 
             log.info("Received: %r (reply=%s)", text, bool(reply_context))
 
-            try:
-                # Reply to a transaction notification — check for split, then tag
-                replied_txn = None
-                if replied_to and not text.startswith("/"):
+            replied_txn = None
+            if replied_to and not text.startswith("/"):
+                try:
                     replied_txn = get_transaction_by_message_id(replied_to["message_id"])
-                    if replied_txn and handle_split_reply(chat_id, text, replied_txn):
-                        continue
-                    # Short reply directly on a transaction notification → tag that merchant
-                    if (replied_txn and replied_txn.get("merchant")
-                            and "?" not in text
-                            and len(text.split()) <= 4
-                            and not text.startswith("/")):
-                        handle_tag_reply(chat_id, text, replied_txn["merchant"], replied_txn.get("card", ""))
-                        continue
-
-                if text.startswith("/today"):
-                    handle_today(chat_id)
-                elif text.startswith("/mtd"):
-                    handle_mtd(chat_id)
-                elif text.startswith("/last"):
-                    parts = text.split()
-                    n = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 10
-                    handle_last(chat_id, n)
-                elif text.startswith("/digest"):
-                    handle_digest(chat_id)
-                elif text.startswith("/weekly"):
-                    import subprocess as _sp
-                    send(chat_id, "Building weekly review...")
-                    _sp.Popen([sys.executable, "weekly_review.py"], cwd="/app")
-                elif text.startswith("/dashboard"):
-                    handle_dashboard(chat_id)
-                elif text.startswith("/scan"):
-                    handle_scan(chat_id)
-                elif text.startswith("/runway"):
-                    handle_runway(chat_id)
-                elif text.startswith("/waste"):
-                    handle_waste(chat_id)
-                elif text.startswith("/budget"):
-                    handle_budget_list(chat_id)
-                elif not text.startswith("/") and _is_split_intent(text):
-                    if not handle_free_text_split(chat_id, text):
-                        handle_chat(chat_id, text, reply_context=reply_context)
-                elif not text.startswith("/") and _is_tag_intent(text):
-                    result = _parse_tag_intent(text)
-                    if result:
-                        merchant, tag = result
-                        save_merchant_tag(merchant, tag)
-                        send(chat_id, f"✅ {merchant} → #{tag}\nAll past transactions updated.")
-                    else:
-                        handle_chat(chat_id, text, reply_context=reply_context)
-                elif not text.startswith("/") and _is_budget_intent(text):
-                    if not handle_set_budget(chat_id, text):
-                        handle_chat(chat_id, text, reply_context=reply_context)
-                elif not text.startswith("/") and "?" not in text and len(text.split()) <= 4:
-                    # Short non-question — could be a tag response
-                    pending = get_pending_tag()
-                    if pending:
-                        merchant, card = pending
-                        handle_tag_reply(chat_id, text, merchant, card)
-                    else:
-                        handle_chat(chat_id, text, reply_context=reply_context)
-                else:
-                    handle_chat(chat_id, text, reply_context=reply_context)
-            except Exception as exc:
-                log.error("Error handling %r: %s", text, exc)
-                send(chat_id, "⚠️ Something went wrong. Try again in a moment.")
+                except Exception as exc:
+                    log.error("Couldn't look up replied-to message: %s", exc)
+            dispatch(chat_id, text, replied_txn=replied_txn, reply_context=reply_context)
 
 
 if __name__ == "__main__":
