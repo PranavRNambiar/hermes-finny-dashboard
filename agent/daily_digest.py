@@ -9,7 +9,6 @@ import os
 import sys
 from datetime import date, datetime, timezone, timedelta
 
-import httpx
 from dotenv import load_dotenv
 
 from llm import get_client, DIGEST_MODEL, cached_system
@@ -192,28 +191,12 @@ INR subscriptions:
 
 
 def send_telegram(text: str) -> None:
-    from bot_settings import enabled
-    if os.environ.get("FINNY_FORCE") != "1" and not enabled("daily_digest"):
-        log.info("daily_digest switched off in the Finny bot settings — not sending")
-        return
-    token   = os.environ["TELEGRAM_BOT_TOKEN"]
-    chat_id = os.environ["TELEGRAM_CHAT_ID"]
-    url     = f"https://api.telegram.org/bot{token}/sendMessage"
+    """Send to Telegram and/or WhatsApp (NOTIFY_CHANNELS), respecting the daily_digest switch."""
+    import notify
     dashboard_url = os.environ.get("DASHBOARD_URL", "")
     if dashboard_url:
-        text = text + f"\n\n📊 {dashboard_url}"
-    payload = {"chat_id": chat_id, "text": text, "parse_mode": "HTML"}
-
-    for attempt in range(1, 3):
-        try:
-            resp = httpx.post(url, json=payload, timeout=15)
-            resp.raise_for_status()
-            log.info("Digest sent to Telegram (attempt %d)", attempt)
-            return
-        except Exception as exc:
-            log.error("Telegram send failed (attempt %d): %s", attempt, exc)
-
-    log.error("Digest delivery failed after 2 attempts — giving up")
+        text += f"\n\n📊 {dashboard_url}"
+    notify.send_html(text, kind="daily_digest", force=os.environ.get("FINNY_FORCE") == "1", retries=2)
 
 
 def main() -> None:

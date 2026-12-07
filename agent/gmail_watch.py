@@ -274,7 +274,7 @@ def process_new_uids(server: IMAPClient, label: str, card: str, currency: str) -
                             "recurring to exclude, or skip."
                         )
 
-                message_id = telegram_send(chat_id, notify_msg, kind="transactions")
+                message_id = telegram_send(chat_id, notify_msg, kind="transactions", txn_id=txn["id"])
                 if message_id:
                     save_transaction_message(txn["id"], message_id)
         except Exception as exc:

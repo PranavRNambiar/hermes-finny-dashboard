@@ -808,6 +808,27 @@ def save_transaction_message(transaction_id: str, telegram_message_id: int) -> N
     }).execute()
 
 
+def save_whatsapp_message(transaction_id: str, wamid: str) -> None:
+    """Record which WhatsApp message announced a transaction (see supabase_whatsapp.sql)."""
+    db = get_client()
+    db.table("whatsapp_messages").upsert({"wamid": wamid, "transaction_id": transaction_id}).execute()
+
+
+def get_transaction_by_whatsapp_id(wamid: str) -> dict | None:
+    """The transaction a WhatsApp message announced, or None (also None if the table is missing)."""
+    db = get_client()
+    try:
+        mapping = (
+            db.table("whatsapp_messages").select("transaction_id").eq("wamid", wamid).limit(1).execute()
+        )
+    except Exception:
+        return None
+    if not mapping.data:
+        return None
+    txn = db.table("transactions").select("*").eq("id", mapping.data[0]["transaction_id"]).limit(1).execute()
+    return txn.data[0] if txn.data else None
+
+
 def get_transaction_by_message_id(telegram_message_id: int) -> dict | None:
     """Returns the transaction a Telegram message announced, or None if it wasn't a transaction message."""
     db = get_client()
