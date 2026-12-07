@@ -8,11 +8,11 @@ import os
 import sys
 from datetime import date, datetime, timezone, timedelta
 
-import httpx
 from dotenv import load_dotenv
 
 from db import get_client as _db, get_week_totals
 from llm import get_client, DIGEST_MODEL, cached_system
+from notify import broadcast
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -162,19 +162,12 @@ Top transactions this week:
     return response.content[0].text.strip()
 
 
-def send_telegram(text: str) -> None:
-    token   = os.environ["TELEGRAM_BOT_TOKEN"]
-    chat_id = os.environ["TELEGRAM_CHAT_ID"]
-    url     = f"https://api.telegram.org/bot{token}/sendMessage"
+def send_review(text: str) -> None:
     dashboard_url = os.environ.get("DASHBOARD_URL", "")
     if dashboard_url:
         text += f"\n\n📊 {dashboard_url}"
-    try:
-        resp = httpx.post(url, json={"chat_id": chat_id, "text": text, "parse_mode": "HTML"}, timeout=15)
-        resp.raise_for_status()
-        log.info("[WEEKLY] Sent to Telegram")
-    except Exception as exc:
-        log.error("[WEEKLY] Telegram send failed: %s", exc)
+    if not broadcast(text, fmt="html"):
+        log.error("[WEEKLY] Delivery failed on every channel")
 
 
 def main() -> None:
@@ -182,7 +175,7 @@ def main() -> None:
     try:
         review = build_weekly_review()
         log.info("[WEEKLY] Built (%d chars)", len(review))
-        send_telegram(review)
+        send_review(review)
     except Exception as exc:
         log.error("[WEEKLY] Fatal: %s", exc)
         sys.exit(1)

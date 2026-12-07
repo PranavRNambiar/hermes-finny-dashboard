@@ -1,6 +1,6 @@
 """
 Finny daily digest — runs at 00:00 SGT via Hermes cron.
-Builds a Telegram message for the previous day's spend using Hermes 3 via OpenRouter.
+Builds a Telegram/WhatsApp message for the previous day's spend using Hermes 3 via OpenRouter.
 """
 
 import logging
@@ -8,12 +8,12 @@ import os
 import sys
 from datetime import datetime, timezone, timedelta
 
-import httpx
 from dotenv import load_dotenv
 
 from llm import get_client, DIGEST_MODEL
 from db import get_transactions_for_date, get_30d_avg, get_mtd_total, get_exempt_merchants
 from anomaly import get_anomalies
+from notify import broadcast
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -91,22 +91,9 @@ Anomalies & flags:
     return digest
 
 
-def send_telegram(text: str) -> None:
-    token   = os.environ["TELEGRAM_BOT_TOKEN"]
-    chat_id = os.environ["TELEGRAM_CHAT_ID"]
-    url     = f"https://api.telegram.org/bot{token}/sendMessage"
-    payload = {"chat_id": chat_id, "text": text, "parse_mode": "MarkdownV2"}
-
-    for attempt in range(1, 3):
-        try:
-            resp = httpx.post(url, json=payload, timeout=15)
-            resp.raise_for_status()
-            log.info("Digest sent to Telegram (attempt %d)", attempt)
-            return
-        except Exception as exc:
-            log.error("Telegram send failed (attempt %d): %s", attempt, exc)
-
-    log.error("Digest delivery failed after 2 attempts — giving up")
+def send_digest(text: str) -> None:
+    if not broadcast(text, fmt="markdownv2"):
+        log.error("Digest delivery failed on every channel")
 
 
 def main() -> None:
@@ -118,7 +105,7 @@ def main() -> None:
     try:
         digest = build_digest(report_date)
         log.info("[DIGEST] Digest built (%d chars)", len(digest))
-        send_telegram(digest)
+        send_digest(digest)
     except Exception as exc:
         log.error("[DIGEST] Fatal error: %s", exc)
         sys.exit(1)
