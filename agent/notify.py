@@ -5,6 +5,7 @@ nudges, digests, weekly reviews): "telegram" (default), "whatsapp", or "telegram
 The per-message switches on the web app's Finny bot page (bot_settings) apply to every channel.
 Manny stays on Telegram only.
 """
+import log_redact  # noqa: F401  (keeps Telegram bot tokens out of the logs)
 import html
 import os
 import logging

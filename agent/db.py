@@ -1,5 +1,6 @@
 """Supabase client and all DB queries for Finny."""
 
+import log_redact  # noqa: F401  (keeps Telegram bot tokens out of the logs)
 import os
 import re
 from datetime import date, datetime, timezone, timedelta
