@@ -1,7 +1,7 @@
-"""Hermes 3 transaction categoriser via OpenRouter."""
+"""Claude transaction categoriser (model set in llm.py)."""
 
 import logging
-from llm import get_client, PARSER_MODEL
+from llm import get_client, cached_system, PARSER_MODEL
 
 log = logging.getLogger(__name__)
 
@@ -29,22 +29,20 @@ Return ONLY the category name. No explanation."""
 
 def categorise(merchant: str, raw_desc: str) -> str:
     """
-    Categorise a transaction using Hermes 3 via OpenRouter.
+    Categorise a transaction using Claude (see llm.py).
     Falls back to 'Transfers & Misc' on API error.
     """
     client = get_client()
     user_message = f"Merchant: {merchant}\nDescription: {raw_desc}"
 
     try:
-        response = client.chat.completions.create(
+        response = client.messages.create(
             model=PARSER_MODEL,
             max_tokens=32,
-            messages=[
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": user_message},
-            ],
+            system=cached_system(SYSTEM_PROMPT),
+            messages=[{"role": "user", "content": user_message}],
         )
-        category = response.choices[0].message.content.strip()
+        category = response.content[0].text.strip()
         if category in CATEGORIES:
             return category
         # Handle case where model adds punctuation or extra text

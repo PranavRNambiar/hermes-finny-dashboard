@@ -1,10 +1,10 @@
-"""Hermes 3 email parser via OpenRouter. Extracts transaction fields from raw email bodies."""
+"""Claude email parser (model set in llm.py). Extracts transaction fields from raw email bodies."""
 
 import json
 import logging
 from typing import Optional
 
-from llm import get_client, PARSER_MODEL
+from llm import get_client, cached_system, PARSER_MODEL
 
 log = logging.getLogger(__name__)
 
@@ -29,7 +29,7 @@ def parse_transaction(
     currency: str,
 ) -> Optional[dict]:
     """
-    Parse a transaction email using Hermes 3 via OpenRouter.
+    Parse a transaction email using Claude (see llm.py).
     Returns a dict with amount/currency/merchant/txn_date/raw_desc,
     or None if amount or txn_date cannot be extracted.
     """
@@ -37,15 +37,13 @@ def parse_transaction(
     user_message = f"Card: {card}\nCurrency: {currency}\n\nEmail body:\n{email_body}"
 
     try:
-        response = client.chat.completions.create(
+        response = client.messages.create(
             model=PARSER_MODEL,
             max_tokens=256,
-            messages=[
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": user_message},
-            ],
+            system=cached_system(SYSTEM_PROMPT),
+            messages=[{"role": "user", "content": user_message}],
         )
-        raw = response.choices[0].message.content.strip()
+        raw = response.content[0].text.strip()
         # Strip markdown code fences if model wraps output
         if raw.startswith("```"):
             raw = raw.split("```")[1]

@@ -159,6 +159,25 @@ def get_30d_avg(currency: str, exclude_date: str) -> float:
     return sum(daily.values()) / len(daily)
 
 
+def get_week_totals(from_date: str, to_date: str, currency: str) -> dict[str, float]:
+    """Daily spend totals for one currency between two dates (inclusive), keyed by YYYY-MM-DD.
+    Days with no transactions are absent from the result."""
+    db = get_client()
+    result = (
+        db.table("transactions")
+        .select("txn_date, amount")
+        .eq("currency", currency)  # currency always filtered explicitly
+        .gte("txn_date", from_date)
+        .lte("txn_date", to_date)
+        .execute()
+    )
+    totals: dict[str, float] = {}
+    for row in result.data:
+        d = row["txn_date"]
+        totals[d] = totals.get(d, 0.0) + row["amount"]
+    return totals
+
+
 def get_last_n_transactions(n: int = 10) -> list[dict]:
     """Last N transactions across all cards/currencies."""
     db = get_client()

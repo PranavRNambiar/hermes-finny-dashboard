@@ -1,6 +1,6 @@
 """
 Finny daily digest — runs at 00:00 SGT via Hermes cron.
-Builds a Telegram message for the previous day's spend using Hermes 3 via OpenRouter.
+Builds a Telegram message for the previous day's spend using Claude (see llm.py).
 """
 
 import logging
@@ -11,7 +11,7 @@ from datetime import datetime, timezone, timedelta
 import httpx
 from dotenv import load_dotenv
 
-from llm import get_client, DIGEST_MODEL
+from llm import get_client, cached_system, DIGEST_MODEL
 from db import get_transactions_for_date, get_30d_avg, get_mtd_total, get_exempt_merchants
 from anomaly import get_anomalies
 
@@ -75,15 +75,13 @@ Anomalies & flags:
     )
 
     client = get_client()
-    response = client.chat.completions.create(
+    response = client.messages.create(
         model=DIGEST_MODEL,
         max_tokens=1024,
-        messages=[
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": prompt_data},
-        ],
+        system=cached_system(system_prompt),
+        messages=[{"role": "user", "content": prompt_data}],
     )
-    digest = response.choices[0].message.content.strip()
+    digest = response.content[0].text.strip()
 
     if len(digest) > 4096:
         digest = digest[:4090] + "\n…"
