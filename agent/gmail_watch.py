@@ -4,7 +4,9 @@ Replaces the 15-min cron poll. One persistent connection per label; Gmail
 notifies us within seconds of a new email arriving.
 """
 
+import ctypes
 import email
+import gc
 import logging
 import os
 import threading
@@ -101,6 +103,25 @@ def _check_and_nudge(card: str, currency: str, merchant: str, amount: float) -> 
 # GMAIL_LABEL_* env fallback — see db.get_active_cards().
 CARD_REFRESH_INTERVAL = 300  # seconds between checks for newly added cards
 SCAN_POLL_INTERVAL    = 5    # seconds between checks for dashboard scan requests and bot jobs
+# Only look at recent mail on each wake; older backlog is what /scan (scan_once.py) is for.
+# Re-reading 90 days of mail every cycle on every card thread kept ~400 MB resident.
+LOOKBACK_DAYS = int(os.environ.get("GMAIL_LOOKBACK_DAYS", "14"))
+HEADER_BATCH  = 50           # Message-ID headers fetched per IMAP round-trip
+
+try:
+    _libc = ctypes.CDLL("libc.so.6")
+except OSError:
+    _libc = None
+
+
+def release_memory() -> None:
+    """Free Python garbage and hand freed heap pages back to the OS (glibc only)."""
+    gc.collect()
+    if _libc is not None:
+        try:
+            _libc.malloc_trim(0)
+        except Exception:
+            pass
 
 
 def fetch_body_and_msgid(server: IMAPClient, uid: int) -> tuple[str, str, str, str, str]:
@@ -112,7 +133,9 @@ def fetch_body_and_msgid(server: IMAPClient, uid: int) -> tuple[str, str, str, s
     if not data or uid not in data:
         return "", "", "", "", ""
     raw = data[uid][b"RFC822"]
+    del data
     msg = email.message_from_bytes(raw, policy=policy.default)
+    del raw
     message_id = (msg.get("Message-ID") or "").strip()
     subject = (msg.get("Subject") or "").strip()
     sender = (msg.get("From") or "").strip()
@@ -151,17 +174,27 @@ def fetch_body_and_msgid(server: IMAPClient, uid: int) -> tuple[str, str, str, s
 
 
 def process_new_uids(server: IMAPClient, label: str, card: str, currency: str) -> int:
-    """Search last 3 months of emails in All Mail filtered by label. Uses Message-ID as
-    the dedup key so label-folder UIDs and All Mail UIDs never collide."""
-    since = (datetime.now(SGT) - timedelta(days=90)).strftime("%d-%b-%Y")
+    """Process recent emails (last LOOKBACK_DAYS) in All Mail filtered by label, in small
+    batches. Uses Message-ID as the dedup key so label-folder UIDs and All Mail UIDs never
+    collide."""
+    since = (datetime.now(SGT) - timedelta(days=LOOKBACK_DAYS)).strftime("%d-%b-%Y")
     server.select_folder("[Gmail]/All Mail")
     uids = server.search(["SINCE", since, "X-GM-LABELS", label])
     if not uids:
         return 0
 
-    # Batch-fetch every Message-ID in ONE IMAP round-trip (dedup key), then do ONE
-    # batched DB dedup check — instead of an IMAP fetch + a DB call per email, which
-    # pegged the box when re-scanning the 90-day backlog every cycle.
+    saved = 0
+    try:
+        for i in range(0, len(uids), HEADER_BATCH):
+            saved += _process_batch(server, uids[i:i + HEADER_BATCH], label, card, currency)
+    finally:
+        release_memory()
+    return saved
+
+
+def _process_batch(server: IMAPClient, uids: list, label: str, card: str, currency: str) -> int:
+    """Fetch Message-IDs for one batch in a single IMAP round-trip, do one batched DB
+    dedup check, then fully fetch and process only the unseen emails."""
     import email as _email
     try:
         hdr_all = server.fetch(uids, ["BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)]"])
@@ -179,6 +212,7 @@ def process_new_uids(server: IMAPClient, label: str, card: str, currency: str) -
             message_id = ""
         # Fall back to label:uid if no Message-ID (shouldn't happen for real emails)
         email_id_by_uid[uid] = f"msgid:{message_id}" if message_id else f"{label}:{uid}"
+    del hdr_all
 
     skip = processed_to_skip(list(email_id_by_uid.values()))
 
