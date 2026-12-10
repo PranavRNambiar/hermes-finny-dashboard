@@ -2,6 +2,7 @@
 Finny on WhatsApp — receives your messages through the WhatsApp Business Cloud API webhook
 and answers them exactly like the Telegram bot does (telegram_bot.dispatch): commands,
 questions, budgets, splits and tags, including replies to transaction notifications.
+Voice notes are transcribed (voice.py, Whisper on Groq) and handled like typed text.
 
 WhatsApp pushes messages to a public HTTPS webhook instead of being polled, so this runs a
 small HTTP server on :8080. On Fly that is the app's http_service, so the webhook URL is
@@ -9,7 +10,8 @@ https://<app>.fly.dev/webhook. GET /health answers "ok", so it also keeps the ma
 If WhatsApp isn't configured it only serves /health.
 
 Env: WHATSAPP_ACCESS_TOKEN, WHATSAPP_PHONE_NUMBER_ID, WHATSAPP_TO (your number, digits),
-     WHATSAPP_VERIFY_TOKEN, WHATSAPP_APP_SECRET, optional WHATSAPP_PORT (default 8080).
+     WHATSAPP_VERIFY_TOKEN, WHATSAPP_APP_SECRET, optional WHATSAPP_PORT (default 8080),
+     GROQ_API_KEY for voice notes.
 See WHATSAPP.md at the repo root for setup.
 """
 
@@ -86,11 +88,28 @@ def handle_message(msg: dict) -> None:
     if _already_seen(msg.get("id", "")):
         return
     chat_id = telegram_bot.WA_PREFIX + sender
-    if msg.get("type") != "text":
-        telegram_bot.send(chat_id, "I can only read text messages.")
+    kind = msg.get("type")
+    if kind == "text":
+        text = msg["text"]["body"].strip()
+    elif kind == "audio":
+        # Voice note: transcribe, show what was heard (so mishearings are obvious), then
+        # treat it exactly like a typed message.
+        import voice
+        try:
+            text = voice.voice_to_text(msg["audio"]["id"])
+        except voice.VoiceError as exc:
+            telegram_bot.send(chat_id, str(exc))
+            return
+        log.info("WhatsApp voice note transcribed (%d chars)", len(text))
+        telegram_bot.send(chat_id, f"🎙️ Heard: “{text}”")
+        # Whisper adds sentence punctuation: "Today." should still work as a command.
+        bare = text.rstrip(".!?").strip()
+        if as_command(bare) != bare:
+            text = bare
+    else:
+        telegram_bot.send(chat_id, "I can read text messages and voice notes.")
         return
 
-    text = msg["text"]["body"].strip()
     if not text:
         return
     replied_wamid = (msg.get("context") or {}).get("id")

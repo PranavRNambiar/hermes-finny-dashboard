@@ -10,6 +10,10 @@ platform, which is limited to approved partners. Manny stays on Telegram.
   same `dispatch()` the Telegram bot uses: questions, budgets, "split with …", "tag X as Y", and
   `/today`, `/mtd`, `/last N`, `/digest`, `/weekly`, `/scan`, `/runway`, `/waste`, `/budget` and
   `/dashboard`. The slash is optional, so `today` or `last 5` work too.
+- **Voice notes.** Record a question ("how much did I spend on Friday?", "how much more can I
+  spend this month?") and Finny transcribes it with Whisper on Groq (`agent/voice.py`), shows you
+  what it heard, then answers it like a typed message. Needs `GROQ_API_KEY`; voice replies to a
+  transaction notification work too.
 - **Replying to a transaction notification** to split it or tag it. This needs the
   `whatsapp_messages` table from `supabase_whatsapp.sql`.
 - **Finny's own messages**: transaction pings, money in, nudges, the daily digest and the weekly
