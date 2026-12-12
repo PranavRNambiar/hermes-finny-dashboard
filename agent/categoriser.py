@@ -1,5 +1,11 @@
-"""Transaction categoriser via Claude."""
+"""Transaction categoriser via Claude.
 
+The model's answer is type-safe: structured outputs (output_config.format, a JSON schema
+whose `category` is an enum of CATEGORIES) make the API return only one of the fixed
+categories, so there's no free text to guess from.
+"""
+
+import json
 import logging
 from llm import get_client, CATEGORISE_MODEL, cached_system
 
@@ -28,7 +34,18 @@ SYSTEM_PROMPT = f"""Assign one category to this transaction based on the merchan
 Categories (pick exactly one):
 {chr(10).join(f"- {c}" for c in CATEGORIES)}
 
-Return ONLY the category name. No explanation."""
+Answer with the single best category."""
+
+# Constrains the reply to {"category": <one of CATEGORIES>}.
+OUTPUT_FORMAT = {
+    "type": "json_schema",
+    "schema": {
+        "type": "object",
+        "properties": {"category": {"type": "string", "enum": CATEGORIES}},
+        "required": ["category"],
+        "additionalProperties": False,
+    },
+}
 
 
 def _lookup_existing_category(merchant: str) -> str | None:
@@ -71,22 +88,24 @@ def categorise(merchant: str, raw_desc: str) -> str:
     try:
         response = client.messages.create(
             model=CATEGORISE_MODEL,
-            max_tokens=32,
+            max_tokens=64,
             system=cached_system(SYSTEM_PROMPT),
             messages=[
                 {"role": "user", "content": user_message},
             ],
+            output_config={"format": OUTPUT_FORMAT},
         )
-        category = response.content[0].text.strip()
-        if category in CATEGORIES:
-            _merchant_cache[merchant] = category
-            return category
-        for c in CATEGORIES:
-            if c.lower() in category.lower():
-                _merchant_cache[merchant] = c
-                return c
-        log.warning("Model returned unknown category %r, using default", category)
-        return "Transfers & Misc"
+        if response.stop_reason != "end_turn":
+            # e.g. a refusal or max_tokens: the output may not match the schema.
+            log.warning("Categoriser stopped with %s for %r, using default", response.stop_reason, merchant)
+            return "Transfers & Misc"
+        text = next(b.text for b in response.content if b.type == "text")
+        category = json.loads(text)["category"]
+        if category not in CATEGORIES:  # guaranteed by the schema; checked anyway
+            log.warning("Model returned unknown category %r, using default", category)
+            return "Transfers & Misc"
+        _merchant_cache[merchant] = category
+        return category
     except Exception as exc:
         log.error("LLM API call failed during categorisation: %s", exc)
         return "Transfers & Misc"
