@@ -112,6 +112,13 @@ def to_whatsapp_format(text: str, fmt: str = "plain") -> str:
         text = re.sub(r'<a\s+href="([^"]*)"\s*>(.*?)</a>', r"\2 (\1)", text, flags=re.I | re.S)
         text = re.sub(r"<[^>]+>", "", text)
         text = html.unescape(text)
+    else:
+        # LLM answers often use Markdown; WhatsApp bold is *one* star, italics _one_ underscore.
+        text = re.sub(r"\*\*(.+?)\*\*", r"*\1*", text, flags=re.S)
+        text = re.sub(r"__(.+?)__", r"_\1_", text, flags=re.S)
+        text = re.sub(r"^#{1,6}\s+(.+)$", r"*\1*", text, flags=re.M)
+        text = re.sub(r"^[ \t]*(-{3,}|\*{3,}|_{3,})[ \t]*\n?", "", text, flags=re.M)
+        text = re.sub(r"\n{3,}", "\n\n", text)
     return text
 
 
