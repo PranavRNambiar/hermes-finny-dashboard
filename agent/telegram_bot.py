@@ -75,7 +75,11 @@ def fmt_amount(amount: float, currency: str) -> str:
 
 SYSTEM_PROMPT = """You are Finny — a personal CFO and accountant who knows this user's finances inside out.
 
-You have full transaction history, category breakdowns, month-over-month comparisons, habit patterns, and subscription data.
+You can look up the user's full transaction history, from the very first transaction to today, with tools:
+spending_summary (totals and rankings over any dates: costliest day ever, spend on 5 March 2023, food per month),
+list_transactions (individual purchases), money_in (salary, transfers, refunds), budget_status (how much is
+left to spend this month) and who_owes_me. Always call a tool for facts; never guess. Amounts are the
+user's own share of split bills, refunded charges and the Exclusions category don't count as spending.
 
 Your job: help the user understand their money and make better decisions — not just report numbers.
 
@@ -87,7 +91,10 @@ Rules:
 - Know the difference between subscriptions (Netflix, monthly SaaS) and habits (coffee daily, lunch spots). Don't confuse them.
 - If asked about a habit (coffee, lunch), give: visits/week, cost/week, monthly total, and whether it's trending up or down vs last month.
 - Be direct and numbers-first. "Food jumped 40% — 4 Ying Thai visits at S$28 avg" beats "you spent more on food."
-- Keep responses under 300 words, plain text, suitable for Telegram.
+- Keep responses under 300 words, plain text, suitable for a chat app (Telegram or WhatsApp).
+- Formatting: plain chat text. For emphasis use *single asterisks* only; no Markdown headings, tables or --- dividers.
+- Always say which dates a number covers, e.g. "Costliest day ever: 14 Feb 2024, S$412".
+- Questions may come from a voice note transcript, so allow for slight mishearings.
 
 Available commands:
 /today     — today's spend with budget progress
@@ -108,7 +115,7 @@ You also understand:
 You focus only on the user's own spending, saving and budgets. Debt collection and bill
 splitting are handled by a separate bot, Manny. The user can still split a bill by replying
 to a transaction notification ("split with Raj and Priya") — that gets recorded automatically
-— but for "who owes me what", settling up, and cashflow, point them to Manny."""
+— You can tell them who owes what (who_owes_me), but for settling up and reminders, point them to Manny."""
 
 
 WA_PREFIX = "wa:"  # chat ids starting with this are WhatsApp numbers (see whatsapp_bot.py)
@@ -137,107 +144,6 @@ def _fmt_txn(t: dict) -> str:
         f"  {t['txn_date']} | {t['card'].upper()} | {t['merchant'] or 'Unknown'} | "
         f"{fmt_amount(t['amount'], t['currency'])} | {t['category']}{tag}"
     )
-
-
-def _fmt_txn_ctx(t: dict) -> str:
-    """LLM-context transaction line — raw amounts only, no currency conversions."""
-    sym = "S$" if t["currency"] == "SGD" else "₹"
-    tag = f" | #{t['user_tag']}" if t.get("user_tag") else ""
-    return (
-        f"  {t['txn_date']} | {t['card'].upper()} | {t['currency']} | "
-        f"{t['merchant'] or 'Unknown'} | {sym}{t['amount']:.2f} | {t['category']}{tag}"
-    )
-
-
-def build_context() -> str:
-    """Build rich transaction context for Finny — includes month-over-month and category trends."""
-    today = datetime.now(SGT).strftime("%Y-%m-%d")
-    yesterday = (datetime.now(SGT) - timedelta(days=1)).strftime("%Y-%m-%d")
-
-    today_txns     = get_transactions_for_date(today)
-    yesterday_txns = get_transactions_for_date(yesterday)
-    recent         = get_last_n_transactions(20)
-
-    sgd_today     = sum(t["amount"] for t in today_txns     if t["currency"] == "SGD")
-    inr_today     = sum(t["amount"] for t in today_txns     if t["currency"] == "INR")
-    sgd_yesterday = sum(t["amount"] for t in yesterday_txns if t["currency"] == "SGD")
-    inr_yesterday = sum(t["amount"] for t in yesterday_txns if t["currency"] == "INR")
-    sgd_mtd = get_mtd_total("SGD")
-    inr_mtd = get_mtd_total("INR")
-    sgd_last = get_last_month_total("SGD")
-    inr_last = get_last_month_total("INR")
-
-    # Category breakdowns — current month vs last month
-    sgd_cats_now  = get_mtd_by_category("SGD")
-    inr_cats_now  = get_mtd_by_category("INR")
-    sgd_cats_prev = get_last_month_by_category("SGD")
-    inr_cats_prev = get_last_month_by_category("INR")
-
-    def fmt_cat_diff(now: dict[str, float], prev: dict[str, float], sym: str) -> str:
-        all_cats = sorted(set(list(now) + list(prev)), key=lambda c: now.get(c, 0), reverse=True)
-        lines = []
-        for c in all_cats:
-            n, p = now.get(c, 0), prev.get(c, 0)
-            diff = f" (was {sym}{p:.0f})" if p > 0 else " (new)"
-            lines.append(f"  {c}: {sym}{n:.2f}{diff}")
-        return "\n".join(lines) or "  (none)"
-
-    # Tag breakdowns for current month
-    sgd_tags = get_mtd_by_tag("SGD")
-    inr_tags = get_mtd_by_tag("INR")
-
-    def fmt_tags(tags: dict, sym: str) -> str:
-        return "\n".join(
-            f"  #{k}: {sym}{v:.2f}" for k, v in sorted(tags.items(), key=lambda x: x[1], reverse=True)
-        ) or "  (none)"
-
-    # Top merchants this month
-    sgd_merchants = get_top_merchants_mtd("SGD")
-    inr_merchants = get_top_merchants_mtd("INR")
-
-    def fmt_merchants(merchants: list, sym: str) -> str:
-        return "\n".join(f"  {m}: {sym}{v:.2f}" for m, v in merchants) or "  (none)"
-
-    today_lines     = "\n".join(_fmt_txn_ctx(t) for t in today_txns)     or "  (none)"
-    yesterday_lines = "\n".join(_fmt_txn_ctx(t) for t in yesterday_txns) or "  (none)"
-    recent_lines    = "\n".join(_fmt_txn_ctx(t) for t in recent)
-
-    return f"""Current date (SGT): {today}
-
-IMPORTANT: SGD and INR are separate currencies. Never add them together.
-
-Precomputed totals:
-Today ({today}):      SGD S${sgd_today:.2f}  |  INR ₹{inr_today:.2f}
-Yesterday ({yesterday}): SGD S${sgd_yesterday:.2f}  |  INR ₹{inr_yesterday:.2f}
-MTD:                  SGD S${sgd_mtd:.2f}  |  INR ₹{inr_mtd:.2f}
-Last month (full):    SGD S${sgd_last:.2f}  |  INR ₹{inr_last:.2f}
-
-SGD category breakdown (this month vs last month):
-{fmt_cat_diff(sgd_cats_now, sgd_cats_prev, "S$")}
-
-INR category breakdown (this month vs last month):
-{fmt_cat_diff(inr_cats_now, inr_cats_prev, "₹")}
-
-SGD tag breakdown this month:
-{fmt_tags(sgd_tags, "S$")}
-
-INR tag breakdown this month:
-{fmt_tags(inr_tags, "₹")}
-
-Top SGD merchants this month:
-{fmt_merchants(sgd_merchants, "S$")}
-
-Top INR merchants this month:
-{fmt_merchants(inr_merchants, "₹")}
-
-Today's transactions:
-{today_lines}
-
-Yesterday's transactions:
-{yesterday_lines}
-
-Last 20 transactions:
-{recent_lines}"""
 
 
 _BUDGET_KEYWORDS = re.compile(
@@ -527,31 +433,66 @@ def handle_split_reply(chat_id: str | int, text: str, txn: dict) -> bool:
     return True
 
 
+CHAT_MAX_ROUNDS = 8  # tool-use round trips per question
+
+
+def _chat_context() -> str:
+    import finny_query
+    now = datetime.now(SGT)
+    cov = finny_query.data_coverage()
+    cards = ", ".join(f"{c['card']} ({c['currency']})" for c in cov["cards"]) or "unknown"
+    return (
+        f"Now (SGT): {now.strftime('%A %Y-%m-%d %H:%M')}\n"
+        f"Data: {cov['count']} transactions from {cov['first']} to {cov['last']}. Cards: {cards}.\n"
+        "Use the tools to look up anything: they cover this whole history, not just this month. "
+        "Never answer a question about amounts, dates or merchants from memory or guesswork: "
+        "call a tool. Work out exact dates yourself (e.g. 'last Friday', 'March') from today's date."
+    )
+
+
 def handle_chat(chat_id: str | int, question: str, reply_context: str | None = None) -> None:
-    """Answer a free-form question using transaction context."""
+    """Answer a free-form question about any part of the full history, using query tools."""
+    import json as _json
+    import finny_query
+
     try:
-        context = build_context()
+        context = _chat_context()
     except Exception as exc:
         log.error("Failed to build context: %s", exc)
         send(chat_id, "Couldn't load your transaction data right now. Try again in a moment.")
         return
 
-    user_content = f"Transaction data:\n{context}\n\n"
+    user_content = f"{context}\n\n"
     if reply_context:
         user_content += f"The user is replying to this message:\n---\n{reply_context}\n---\n\n"
     user_content += f"Question: {question}"
+    messages: list[dict] = [{"role": "user", "content": user_content}]
 
     llm = get_llm()
     try:
-        response = llm.messages.create(
-            model=CHAT_MODEL,
-            max_tokens=400,
-            system=cached_system(SYSTEM_PROMPT),
-            messages=[
-                {"role": "user", "content": user_content},
-            ],
-        )
-        answer = response.content[0].text.strip()
+        answer = ""
+        for _ in range(CHAT_MAX_ROUNDS):
+            response = llm.messages.create(
+                model=CHAT_MODEL,
+                max_tokens=1024,
+                system=cached_system(SYSTEM_PROMPT),
+                tools=finny_query.TOOLS,
+                messages=messages,
+            )
+            if response.stop_reason != "tool_use":
+                answer = "".join(b.text for b in response.content if b.type == "text").strip()
+                break
+            messages.append({"role": "assistant", "content": response.content})
+            results = []
+            for block in response.content:
+                if block.type == "tool_use":
+                    log.info("Finny tool %s %s", block.name, _json.dumps(block.input)[:200])
+                    out, is_error = finny_query.run_tool(block.name, block.input)
+                    results.append({"type": "tool_result", "tool_use_id": block.id,
+                                    "content": out, "is_error": is_error})
+            messages.append({"role": "user", "content": results})
+        if not answer:
+            answer = "That one took me too many lookups. Try asking it a bit more specifically."
         dashboard_url = os.environ.get("DASHBOARD_URL", "")
         if dashboard_url:
             answer += f"\n\n📊 {dashboard_url}"
