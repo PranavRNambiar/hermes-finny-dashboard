@@ -8,7 +8,6 @@ import os
 import sys
 from datetime import date, datetime, timezone, timedelta
 
-import httpx
 from dotenv import load_dotenv
 
 from db import get_client as _db, get_week_totals
@@ -163,18 +162,12 @@ Top transactions this week:
 
 
 def send_telegram(text: str) -> None:
-    token   = os.environ["TELEGRAM_BOT_TOKEN"]
-    chat_id = os.environ["TELEGRAM_CHAT_ID"]
-    url     = f"https://api.telegram.org/bot{token}/sendMessage"
+    """Send to Telegram and/or WhatsApp (NOTIFY_CHANNELS), respecting the weekly_review switch."""
+    import notify
     dashboard_url = os.environ.get("DASHBOARD_URL", "")
     if dashboard_url:
         text += f"\n\n📊 {dashboard_url}"
-    try:
-        resp = httpx.post(url, json={"chat_id": chat_id, "text": text, "parse_mode": "HTML"}, timeout=15)
-        resp.raise_for_status()
-        log.info("[WEEKLY] Sent to Telegram")
-    except Exception as exc:
-        log.error("[WEEKLY] Telegram send failed: %s", exc)
+    notify.send_html(text, kind="weekly_review", force=os.environ.get("FINNY_FORCE") == "1", retries=1)
 
 
 def main() -> None:

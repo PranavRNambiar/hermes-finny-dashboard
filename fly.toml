@@ -1,0 +1,18 @@
+# fly.toml — finny-agent background worker
+app = 'finny-agent'
+primary_region = 'sin'
+# Safety net for short spikes (e.g. a /scan run) on the 512 MB machine.
+swap_size_mb = 512
+
+[build]
+
+[http_service]
+  internal_port = 8080
+  force_https = false
+  auto_stop_machines = 'off'
+  min_machines_running = 1
+
+[[vm]]
+  memory = '512mb'
+  cpu_kind = 'shared'
+  cpus = 1
